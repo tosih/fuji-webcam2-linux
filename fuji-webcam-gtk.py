@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -20,6 +20,15 @@ class FujiWebcamApp(Gtk.Window):
         self.ffmpeg_process = None
         self.is_streaming = False
 
+        # Camera monitoring
+        self.camera_monitor_active = True
+        self.camera_connected = False
+        self.monitor_thread = None
+
+        # Placeholder streaming
+        self.placeholder_process = None
+        self.is_placeholder_streaming = False
+
         # Create main container
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=15)
         self.add(vbox)
@@ -36,7 +45,7 @@ class FujiWebcamApp(Gtk.Window):
         status_frame.add(status_box)
 
         self.status_label = Gtk.Label()
-        self.status_label.set_markup("<span foreground='gray'>Ready to start</span>")
+        self.status_label.set_markup("<span foreground='orange'>Waiting for camera...</span>")
         self.status_label.set_line_wrap(True)
         self.status_label.set_max_width_chars(50)
         status_box.pack_start(self.status_label, False, False, 0)
@@ -88,6 +97,11 @@ class FujiWebcamApp(Gtk.Window):
         # Connect window close event
         self.connect("delete-event", self.on_window_close)
 
+        # Setup v4l2loopback on startup (in background thread)
+        startup_thread = threading.Thread(target=self.startup_setup)
+        startup_thread.daemon = True
+        startup_thread.start()
+
     def log(self, message, color=None):
         """Add a message to the log with optional color"""
         def _log():
@@ -110,6 +124,117 @@ class FujiWebcamApp(Gtk.Window):
             self.status_label.set_markup(f"<span foreground='{color}'>{message}</span>")
         GLib.idle_add(_update)
 
+    def startup_setup(self):
+        """Setup v4l2loopback on app startup"""
+        # Prompt for sudo password once at startup
+        try:
+            subprocess.run(["sudo", "-v"], check=True)
+            self.log("Authentication successful", "green")
+        except subprocess.CalledProcessError:
+            self.log("Authentication failed - some features may not work", "red")
+
+        self.log("Initializing virtual camera device...", "blue")
+
+        # Setup v4l2loopback module
+        if self.setup_v4l2loopback():
+            self.log("Virtual camera device /dev/video2 is ready", "green")
+            # Start placeholder stream so camera is visible in Google Meet, etc.
+            self.start_placeholder_stream()
+        else:
+            self.log("Warning: Could not setup virtual camera device", "yellow")
+
+        # Start camera monitoring after setup
+        self.start_camera_monitoring()
+
+    def start_placeholder_stream(self):
+        """Start streaming a placeholder image to /dev/video2"""
+        if self.is_placeholder_streaming or self.is_streaming:
+            return
+
+        try:
+            # Use ffmpeg to create a placeholder with text
+            # This creates a 1280x720 image with "Waiting for Fuji X-T2..." text
+            self.placeholder_process = subprocess.Popen([
+                "ffmpeg",
+                "-f", "lavfi",
+                "-i", "color=c=black:s=1280x720:r=30",
+                "-vf", "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:text='Waiting for Fuji X-T2...':fontcolor=white:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2",
+                "-vcodec", "rawvideo",
+                "-pix_fmt", "yuyv422",
+                "-f", "v4l2",
+                "/dev/video2"
+            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+            self.is_placeholder_streaming = True
+            self.log("Placeholder stream started - camera is now visible", "green")
+        except Exception as e:
+            self.log(f"Could not start placeholder stream: {e}", "yellow")
+
+    def stop_placeholder_stream(self):
+        """Stop the placeholder stream"""
+        if self.placeholder_process:
+            try:
+                self.placeholder_process.terminate()
+                self.placeholder_process.wait(timeout=5)
+            except:
+                self.placeholder_process.kill()
+            self.placeholder_process = None
+            self.is_placeholder_streaming = False
+            self.log("Placeholder stream stopped", "blue")
+
+    def check_camera_connection(self):
+        """Check if camera is currently connected (non-blocking)"""
+        try:
+            result = subprocess.run(
+                ["gphoto2", "--auto-detect"],
+                capture_output=True,
+                text=True,
+                timeout=3
+            )
+            return "fuji" in result.stdout.lower() or "x-t2" in result.stdout.lower()
+        except:
+            return False
+
+    def monitor_camera_loop(self):
+        """Background loop to monitor camera connection"""
+        import time
+
+        while self.camera_monitor_active:
+            # Only check when not streaming
+            if not self.is_streaming:
+                was_connected = self.camera_connected
+                self.camera_connected = self.check_camera_connection()
+
+                # Log status changes
+                if self.camera_connected and not was_connected:
+                    self.log("Camera connected and ready", "green")
+                    self.update_status("Camera ready - Click Start to begin", "green")
+                elif not self.camera_connected and was_connected:
+                    self.log("Camera disconnected", "orange")
+                    self.update_status("Waiting for camera...", "orange")
+
+                # Wait 2 seconds before next check
+                time.sleep(2)
+            else:
+                # When streaming, check less frequently (every 5 seconds)
+                # This is just to update state when streaming stops
+                time.sleep(5)
+
+    def start_camera_monitoring(self):
+        """Start the background camera monitoring thread"""
+        if self.monitor_thread is None or not self.monitor_thread.is_alive():
+            self.camera_monitor_active = True
+            self.monitor_thread = threading.Thread(target=self.monitor_camera_loop)
+            self.monitor_thread.daemon = True
+            self.monitor_thread.start()
+            self.log("Camera monitoring started", "blue")
+
+    def stop_camera_monitoring(self):
+        """Stop the background camera monitoring thread"""
+        self.camera_monitor_active = False
+        if self.monitor_thread:
+            self.monitor_thread.join(timeout=3)
+
     def check_dependencies(self):
         """Check if required dependencies are installed"""
         self.log("Checking dependencies...", "blue")
@@ -129,8 +254,8 @@ class FujiWebcamApp(Gtk.Window):
             self.log(f"Missing dependencies: {', '.join(missing)}", "red")
             self.log("Installing dependencies...", "yellow")
             try:
-                subprocess.run(["pkexec", "apt", "update"], check=True)
-                subprocess.run(["pkexec", "apt", "install", "-y"] + missing, check=True)
+                subprocess.run(["sudo", "apt", "update"], check=True)
+                subprocess.run(["sudo", "apt", "install", "-y"] + missing, check=True)
                 self.log("Dependencies installed successfully", "green")
             except subprocess.CalledProcessError:
                 self.log("Failed to install dependencies", "red")
@@ -155,7 +280,7 @@ class FujiWebcamApp(Gtk.Window):
         if "v4l2loopback-dkms" not in result.stdout:
             self.log("Installing v4l2loopback-dkms...", "yellow")
             try:
-                subprocess.run(["pkexec", "apt", "install", "-y", "v4l2loopback-dkms"], check=True)
+                subprocess.run(["sudo", "apt", "install", "-y", "v4l2loopback-dkms"], check=True)
             except subprocess.CalledProcessError:
                 self.log("Failed to install v4l2loopback-dkms", "red")
                 return False
@@ -164,7 +289,7 @@ class FujiWebcamApp(Gtk.Window):
         self.log("Loading v4l2loopback module...", "yellow")
         try:
             subprocess.run([
-                "pkexec", "modprobe", "v4l2loopback",
+                "sudo", "modprobe", "v4l2loopback",
                 "devices=1", "video_nr=2",
                 "card_label=Fuji X-T2", "exclusive_caps=1"
             ], check=True)
@@ -208,9 +333,9 @@ class FujiWebcamApp(Gtk.Window):
         """Kill processes that might interfere with camera"""
         self.log("Stopping interfering processes...", "blue")
         try:
-            subprocess.run(["pkexec", "pkill", "-f", "gvfs-gphoto2"],
+            subprocess.run(["sudo", "pkill", "-f", "gvfs-gphoto2"],
                          stderr=subprocess.DEVNULL)
-            subprocess.run(["pkexec", "pkill", "-f", "gphoto2"],
+            subprocess.run(["sudo", "pkill", "-f", "gphoto2"],
                          stderr=subprocess.DEVNULL)
             GLib.usleep(1000000)  # Sleep 1 second
             self.log("Interfering processes stopped", "green")
@@ -221,6 +346,9 @@ class FujiWebcamApp(Gtk.Window):
         """Start the webcam stream"""
         self.log("Starting webcam stream...", "blue")
         self.update_status("Streaming active", "green")
+
+        # Stop placeholder stream first
+        self.stop_placeholder_stream()
 
         try:
             # Start gphoto2
@@ -273,6 +401,9 @@ class FujiWebcamApp(Gtk.Window):
         self.log("Webcam stream stopped", "yellow")
         self.update_status("Stream stopped", "gray")
 
+        # Restart placeholder stream when camera streaming stops
+        self.start_placeholder_stream()
+
     def setup_and_start(self):
         """Run full setup and start streaming"""
         # Check dependencies
@@ -282,12 +413,7 @@ class FujiWebcamApp(Gtk.Window):
             GLib.idle_add(self.stop_button.set_sensitive, False)
             return
 
-        # Setup v4l2loopback
-        if not self.setup_v4l2loopback():
-            self.update_status("Module setup failed", "red")
-            GLib.idle_add(self.start_button.set_sensitive, True)
-            GLib.idle_add(self.stop_button.set_sensitive, False)
-            return
+        # Note: v4l2loopback is already setup at startup, so we skip it here
 
         # Detect camera
         if not self.detect_camera():
@@ -328,8 +454,10 @@ class FujiWebcamApp(Gtk.Window):
 
     def on_window_close(self, widget, event):
         """Handle window close event"""
+        self.stop_camera_monitoring()
         if self.is_streaming:
             self.stop_streaming()
+        self.stop_placeholder_stream()
         Gtk.main_quit()
         return False
 
