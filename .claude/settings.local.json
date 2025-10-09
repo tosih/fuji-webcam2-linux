@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(chmod:*)",
+      "Bash(git init:*)",
+      "Bash(git add:*)",
+      "Bash(git commit -m \"$(cat <<''EOF''\nInitial commit: Fuji X-T2 webcam for Linux\n\nAdd GTK application and bash script to enable Fuji X-T2 camera as a webcam on Ubuntu Linux using gphoto2 and v4l2loopback.\n\nFeatures:\n- GTK GUI with start/stop controls and real-time logging\n- Bash script alternative for command-line usage\n- Automatic dependency installation\n- Camera detection with retry prompts\n- Works with Google Meet, Zoom, and other video apps\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\")",
+      "Bash(gh repo create:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
