@@ -3,7 +3,7 @@
 # Fuji X-T3 Webcam Enabler for Ubuntu Linux
 # This script sets up your Fuji X-T3 camera as a webcam using gphoto2 and v4l2loopback
 
-set -e
+set -euo pipefail
 
 # Colors for output
 RED='\033[0;31m'
@@ -11,7 +11,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
-echo -e "${GREEN}Fuji X-T3 Webcam Setup${NC}"
+echo -e "${GREEN}Fuji X-T2/3 Webcam Setup${NC}"
 echo "======================================="
 
 # Check if running as root for some operations
@@ -53,23 +53,18 @@ fi
 
 # Step 2: Load v4l2loopback kernel module
 echo -e "\n${YELLOW}Step 2: Setting up v4l2loopback kernel module...${NC}"
-
-if ! lsmod | grep -q v4l2loopback; then
-  # Check if v4l2loopback-dkms is installed
-  if ! dpkg -l | grep -q v4l2loopback-dkms; then
-    echo -e "${YELLOW}Installing v4l2loopback-dkms...${NC}"
-    sudo apt install -y v4l2loopback-dkms
+sudo modprobe -r v4l2loopback
+sudo modprobe v4l2loopback devices=1 video_nr=2 card_label="Fuji X" exclusive_caps=1
+# Wait for udev to grant the active user access before configuring the device.
+for _ in {1..25}; do
+  if [ -w /dev/video2 ]; then
+    break
   fi
-
-  echo "Loading v4l2loopback module..."
-else
-  echo -e "${GREEN}v4l2loopback module already loaded${NC}"
-  sudo modprobe -r v4l2loopback
-fi
-sudo modprobe v4l2loopback devices=1 video_nr=2 card_label="Fuji X-T3" exclusive_caps=1
+  sleep 0.2
+done
 
 # Step 3: Detect camera
-echo -e "\n${YELLOW}Step 3: Detecting Fuji X-T3 camera...${NC}"
+echo -e "\n${YELLOW}Step 3: Detecting Fuji X camera...${NC}"
 echo "Please ensure your camera is:"
 echo "  - Connected via USB"
 echo "  - Powered on"
@@ -81,7 +76,7 @@ MAX_RETRIES=5
 RETRY_COUNT=0
 
 while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-  if gphoto2 --auto-detect | grep -i "fuji\|x-t3" >/dev/null 2>&1; then
+  if gphoto2 --auto-detect | grep -Ei "fuji|x-t[23]" >/dev/null 2>&1; then
     echo -e "${GREEN}Camera detected successfully!${NC}"
     break
   else
@@ -102,7 +97,7 @@ while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
 done
 
 # Final check
-if ! gphoto2 --auto-detect | grep -i "fuji\|x-t2" >/dev/null 2>&1; then
+if ! gphoto2 --auto-detect | grep -Ei "fuji|x-t[23]" >/dev/null 2>&1; then
   echo -e "${RED}Error: Camera still not detected after $MAX_RETRIES attempts!${NC}"
   echo ""
   echo "Additional troubleshooting:"
@@ -115,9 +110,9 @@ fi
 
 # Step 4: Kill any processes that might interfere
 echo -e "\n${YELLOW}Step 4: Stopping processes that might interfere with camera...${NC}"
-sudo pkill -f gvfs-gphoto2 2>/dev/null || true
-sudo pkill -f gphoto2 2>/dev/null || true
-sleep 1
+pkill -x gvfsd-gphoto2 2>/dev/null || true
+# Give a previous capture time to release its PTP session before opening a new one.
+sleep 5
 
 # Step 5: Start the webcam stream
 echo -e "\n${YELLOW}Step 5: Starting webcam stream...${NC}"
@@ -126,8 +121,40 @@ echo "You can now use this camera in Google Meet, Zoom, etc."
 echo -e "${GREEN}Press Ctrl+C to stop the stream${NC}"
 echo ""
 
-# Start streaming using gphoto2 and ffmpeg
-gphoto2 --stdout --capture-movie |
-  ffmpeg -i - -vcodec rawvideo -pix_fmt yuyv422 -color_range jpeg -f v4l2 /dev/video2
+# Keep the negotiated capture format when the current viewer disconnects.
+{
+  for second in {1..60}; do
+    width=$(v4l2-ctl --device=/dev/video2 --get-fmt-video 2>/dev/null |
+      sed -n 's|^[[:space:]]*Width/Height[[:space:]]*:[[:space:]]*1024/768$|yes|p')
+    if [ "$width" = yes ]; then
+      v4l2-ctl --device=/dev/video2 --set-ctrl=keep_format=1 &&
+        echo -e "${GREEN}Camera initialized. You may open Google Meet now.${NC}"
+      break
+    fi
+    sleep 1
+  done
+} &
+format_watcher=$!
 
-echo -e "\n${YELLOW}Stream stopped${NC}"
+# One movie-capture session stays open for the lifetime of the webcam stream.
+set +e
+gphoto2 --debug --debug-logfile=/tmp/fuji-webcam.log --stdout --capture-movie |
+  ffmpeg -hide_banner -loglevel warning -f mjpeg -i pipe:0 \
+    -vcodec rawvideo -pix_fmt yuyv422 -color_range jpeg \
+    -f v4l2 /dev/video2
+stream_status=("${PIPESTATUS[@]}")
+wait "$format_watcher" 2>/dev/null || true
+set -e
+
+if [ "${stream_status[1]}" -eq 130 ] || [ "${stream_status[1]}" -eq 255 ]; then
+  echo -e "\n${YELLOW}Stream stopped${NC}"
+  exit 0
+fi
+if [ "${stream_status[*]}" = "0 0" ]; then
+  echo -e "\n${YELLOW}Stream stopped${NC}"
+  exit 0
+fi
+
+echo -e "\n${RED}The camera stream stopped unexpectedly.${NC}" >&2
+echo "Power the camera off and on, then disconnect and reconnect its USB cable." >&2
+exit 1
