@@ -1,9 +1,9 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Fuji X-T2 Webcam
-Comment=Enable Fuji X-T2 camera as a webcam
-Exec=/home/sohailahmed/Developer/fuji-webcam2-linux/fuji-webcam-gtk.py
+Name=Fuji Webcam
+Comment=Use a Fuji X-T2 or X-T3 as a high-quality webcam
+Exec=fuji-webcam-gtk.py
 Icon=camera-video
 Terminal=false
 Categories=Video;AudioVideo;

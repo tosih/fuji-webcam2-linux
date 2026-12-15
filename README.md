@@ -1,6 +1,6 @@
-# Fuji X-T2 Webcam for Linux
+# Fuji X-T2/3 Webcam for Linux
 
-A simple GTK application and bash script to use your Fuji X-T2 camera as a webcam on Ubuntu Linux using gphoto2 and v4l2loopback.
+A simple GTK application and bash script to use your Fuji X-T2 or X-T3 camera as a webcam on Ubuntu Linux using gphoto2 and v4l2loopback.
 
 ## Features
 
@@ -110,12 +110,34 @@ On your Fuji X-T2:
 
 ### Stream Fails to Start
 
-- Kill interfering processes:
-  ```bash
-  sudo pkill -f gvfs-gphoto2
-  sudo pkill -f gphoto2
-  ```
-- Restart the application
+A few initial `PTP Device Busy` messages can recover without restarting the
+camera capture. Let the current stream initialize. If it never produces video:
+
+1. Close other camera applications and stop any existing `gphoto2` capture.
+2. Release GNOME's USB holder without killing unrelated gphoto2 sessions:
+   ```bash
+   pkill -x gvfsd-gphoto2
+   ```
+3. Restart the application. If the busy messages continue, power the camera
+   off, unplug its USB cable for 10 seconds, then reconnect and power it on.
+
+Both interfaces print a per-run `Capture diagnostics:` path. Include the last
+part of that file when reporting a failure. Debug logs can grow while streaming,
+so remove old, unused `/tmp/fuji-webcam-*.log` and `/tmp/fuji-webcam.*.log` files
+when needed. Do not delete the file currently named by the running application.
+
+### Google Meet Does Not Show the Camera or Stops After Leaving
+
+Wait for **Camera initialized. You may open Google Meet now.** before opening
+the browser's camera settings. This confirms that the real 1024x768 format is
+active and retained when a viewer disconnects. On current drivers, `keep_format`
+must only be enabled after a real producer has established that format; enabling
+it on an empty default format can make the camera disappear.
+
+If the browser was open while the script unloaded and recreated `/dev/video2`,
+fully close the browser, start the stream again, then reopen it. Only run one
+webcam producer at a time: stop a command-line stream before starting the GTK
+application's producer.
 
 ## How It Works
 

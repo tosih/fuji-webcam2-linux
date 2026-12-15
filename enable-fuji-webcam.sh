@@ -51,10 +51,14 @@ else
   echo -e "${GREEN}All dependencies are already installed${NC}"
 fi
 
-# Step 2: Load v4l2loopback kernel module
+# Step 2: Load v4l2loopback kernel module. Reuse the existing device: meeting
+# applications may hold it open, and unloading the module would interrupt them.
 echo -e "\n${YELLOW}Step 2: Setting up v4l2loopback kernel module...${NC}"
-sudo modprobe -r v4l2loopback
-sudo modprobe v4l2loopback devices=1 video_nr=2 card_label="Fuji X" exclusive_caps=1
+if [ -c /dev/video2 ]; then
+  echo -e "${GREEN}Using the existing /dev/video2 device.${NC}"
+else
+  sudo modprobe v4l2loopback devices=1 video_nr=2 card_label="Fuji X" exclusive_caps=1
+fi
 # Wait for udev to grant the active user access before configuring the device.
 for _ in {1..25}; do
   if [ -w /dev/video2 ]; then
@@ -62,6 +66,11 @@ for _ in {1..25}; do
   fi
   sleep 0.2
 done
+if [ ! -w /dev/video2 ]; then
+  echo -e "${RED}Error: /dev/video2 does not exist or is not writable.${NC}" >&2
+  echo "Wait for the device to be registered, then rerun the script." >&2
+  exit 1
+fi
 
 # Step 3: Detect camera
 echo -e "\n${YELLOW}Step 3: Detecting Fuji X camera...${NC}"
@@ -121,28 +130,38 @@ echo "You can now use this camera in Google Meet, Zoom, etc."
 echo -e "${GREEN}Press Ctrl+C to stop the stream${NC}"
 echo ""
 
+LOG_FILE=$(mktemp /tmp/fuji-webcam.XXXXXX.log)
+echo "Capture diagnostics: $LOG_FILE"
+
 # Keep the negotiated capture format when the current viewer disconnects.
 {
   for second in {1..60}; do
     width=$(v4l2-ctl --device=/dev/video2 --get-fmt-video 2>/dev/null |
       sed -n 's|^[[:space:]]*Width/Height[[:space:]]*:[[:space:]]*1024/768$|yes|p')
     if [ "$width" = yes ]; then
-      v4l2-ctl --device=/dev/video2 --set-ctrl=keep_format=1 &&
+      if v4l2-ctl --device=/dev/video2 --set-ctrl=keep_format=1; then
         echo -e "${GREEN}Camera initialized. You may open Google Meet now.${NC}"
-      break
+      else
+        echo -e "${RED}Could not keep the webcam format across viewer reconnects.${NC}" >&2
+      fi
+      exit
     fi
     sleep 1
   done
+  echo -e "${RED}No video format was established within 60 seconds.${NC}" >&2
 } &
 format_watcher=$!
 
 # One movie-capture session stays open for the lifetime of the webcam stream.
 set +e
-gphoto2 --debug --debug-logfile=/tmp/fuji-webcam.log --stdout --capture-movie |
+gphoto2 --debug --debug-logfile="$LOG_FILE" --stdout --capture-movie |
   ffmpeg -hide_banner -loglevel warning -f mjpeg -i pipe:0 \
     -vcodec rawvideo -pix_fmt yuyv422 -color_range jpeg \
     -f v4l2 /dev/video2
 stream_status=("${PIPESTATUS[@]}")
+if kill -0 "$format_watcher" 2>/dev/null; then
+  kill "$format_watcher" 2>/dev/null || true
+fi
 wait "$format_watcher" 2>/dev/null || true
 set -e
 
@@ -156,5 +175,6 @@ if [ "${stream_status[*]}" = "0 0" ]; then
 fi
 
 echo -e "\n${RED}The camera stream stopped unexpectedly.${NC}" >&2
+echo "Capture diagnostics: $LOG_FILE" >&2
 echo "Power the camera off and on, then disconnect and reconnect its USB cable." >&2
 exit 1
