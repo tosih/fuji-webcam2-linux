@@ -121,10 +121,10 @@ camera capture. Let the current stream initialize. If it never produces video:
 3. Restart the application. If the busy messages continue, power the camera
    off, unplug its USB cable for 10 seconds, then reconnect and power it on.
 
-Both interfaces print a per-run `Capture diagnostics:` path. Include the last
-part of that file when reporting a failure. Debug logs can grow while streaming,
-so remove old, unused `/tmp/fuji-webcam-*.log` and `/tmp/fuji-webcam.*.log` files
-when needed. Do not delete the file currently named by the running application.
+Capture errors appear in the CLI terminal and the GTK activity log. Neither
+interface writes raw USB/JPEG debug logs. The GTK app retains only the last
+several stderr messages from each capture process, in memory, so long-running
+streams do not accumulate diagnostic files on disk.
 
 ### Google Meet Does Not Show the Camera or Stops After Leaving
 

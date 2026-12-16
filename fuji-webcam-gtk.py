@@ -8,7 +8,6 @@ import os
 import subprocess
 import signal
 import shutil
-import tempfile
 import threading
 import time
 
@@ -44,7 +43,7 @@ class FujiWebcamApp(Gtk.Window):
         self.stop_finished.set()
         self.progress_active = False
         self.progress_fraction = 0.0
-        self.debug_log = None
+        # Only the last eight stderr lines are retained for each child process.
 
         # Camera monitoring
         self.camera_monitor_active = True
@@ -160,11 +159,12 @@ class FujiWebcamApp(Gtk.Window):
         self.clear_button.set_relief(Gtk.ReliefStyle.NONE)
         self.clear_button.get_style_context().add_class("clear-button")
         details_header.pack_end(self.clear_button, False, False, 0)
-        self.log_revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.log_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         log_frame = Gtk.Frame()
         log_frame.get_style_context().add_class("log-frame")
         log_scroll = Gtk.ScrolledWindow()
         log_scroll.set_size_request(-1, 150)
+        log_scroll.set_vexpand(True)
         log_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self.log_view = Gtk.TextView()
         self.log_view.set_editable(False)
@@ -183,14 +183,14 @@ class FujiWebcamApp(Gtk.Window):
         self.log_buffer.create_tag("red", foreground="#f08e8e")
         log_scroll.add(self.log_view)
         log_frame.add(log_scroll)
-        self.log_revealer.add(log_frame)
+        self.log_panel.add(log_frame)
         self.log_toggle = Gtk.CheckButton(label="Show activity log")
         self.log_toggle.get_style_context().add_class("log-toggle")
         self.log_toggle.connect("toggled", self.toggle_log)
         details_header.pack_start(self.log_toggle, False, False, 0)
-        self.log_revealer.set_reveal_child(False)
+        # The expanding child also participates in GTK's initial show_all pass.
         vbox.pack_start(details_header, False, False, 0)
-        vbox.pack_start(self.log_revealer, True, True, 0)
+        vbox.pack_start(self.log_panel, True, True, 0)
 
         footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         footer_icon = Gtk.Image.new_from_icon_name("dialog-information-symbolic", Gtk.IconSize.MENU)
@@ -205,8 +205,7 @@ class FujiWebcamApp(Gtk.Window):
         version_label.get_style_context().add_class("caption")
         footer.pack_end(version_label, False, False, 0)
         vbox.pack_end(footer, False, False, 0)
-        self.log_revealer.set_no_show_all(True)
-        self.log_revealer.hide()
+        # Activity log remains hidden until explicitly requested or an error occurs.
 
         # Connect window close event
         self.connect("delete-event", self.on_window_close)
@@ -323,9 +322,9 @@ class FujiWebcamApp(Gtk.Window):
         return "Your virtual camera is being prepared. Keep the app open while streaming."
 
     def toggle_log(self, button):
-        if button.get_active():
-            self.log_revealer.show_all()
-        self.log_revealer.set_reveal_child(button.get_active())
+        """Toggle the log and let GTK recalculate its natural height."""
+        self.log_panel.set_visible(button.get_active())
+        self.log_panel.queue_resize()
 
     def clear_log(self, _button):
         self.log_buffer.set_text("")
@@ -532,7 +531,7 @@ class FujiWebcamApp(Gtk.Window):
             time.sleep(1)
         else:
             self.log("No video format was established within 60 seconds.", "red")
-            self.log(f"Capture diagnostics: {self.debug_log}", "yellow")
+            self.log("Check the recent messages above for any capture error.", "yellow")
 
         while self.is_streaming and gphoto is self.gphoto_process and not self.closing:
             if gphoto.poll() is not None or ffmpeg.poll() is not None:
@@ -547,7 +546,7 @@ class FujiWebcamApp(Gtk.Window):
         self.is_streaming = False
         self.stream_starting = False
         self.log(f"gphoto2 exited ({gphoto.poll()}); FFmpeg exited ({ffmpeg.poll()})", "red")
-        self.log(f"Capture diagnostics: {self.debug_log}", "yellow")
+        self.log("Review the recent messages above for capture errors.", "yellow")
         self.log("If the camera is busy, power it off and reconnect its USB cable.", "yellow")
         self.update_status("Stream stopped unexpectedly", "red")
         self.start_button.set_sensitive(False)
@@ -764,14 +763,10 @@ class FujiWebcamApp(Gtk.Window):
             gphoto = None
             ffmpeg = None
             try:
-                with tempfile.NamedTemporaryFile(
-                    prefix="fuji-webcam-", suffix=".log", delete=False
-                ) as debug_file:
-                    self.debug_log = debug_file.name
                 # The pipe is opened before gphoto2 is published to Stop, so its
                 # producer cannot block writing while no FFmpeg reader exists.
                 gphoto = subprocess.Popen([
-                    "gphoto2", "--debug", f"--debug-logfile={self.debug_log}",
+                    "gphoto2",
                     "--stdout", "--capture-movie"
                 ], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     text=True, encoding="utf-8", errors="replace", bufsize=1)
@@ -803,7 +798,7 @@ class FujiWebcamApp(Gtk.Window):
                     target=self.monitor_stream, args=(gphoto, ffmpeg), daemon=True
                 ).start()
                 self.log("Capture started; waiting for a valid video format...", "blue")
-                self.log(f"Capture diagnostics: {self.debug_log}", "blue")
+                self.log("Capture errors appear above; no raw debug log is written.", "blue")
                 return True
             except (OSError, subprocess.SubprocessError) as error:
                 self.stop_process(gphoto, signal.SIGINT)
